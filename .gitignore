@@ -1,0 +1,6 @@
+# 参考画像（実在の人物の写真）は公開しない
+ref/
+
+node_modules/
+.DS_Store
+Thumbs.db

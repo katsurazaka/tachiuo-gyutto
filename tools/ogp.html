@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>OGP画像の生成</title>
+<style>
+  html, body { margin: 0; background: #000; }
+  canvas { display: block; width: 1200px; height: 630px; }
+  .bar { position: fixed; right: 8px; bottom: 8px; }
+  .bar a { color: #fff; background: #e06a2c; padding: 8px 14px; border-radius: 8px; font: 700 14px sans-serif; text-decoration: none; }
+  body.capture .bar { display: none; }
+</style>
+</head>
+<body>
+<!-- ブラウザで開いて「ダウンロード」を押すと ogp.png（1200x630）が保存されます。 -->
+<canvas id="ogp" width="1200" height="630"></canvas>
+<div class="bar"><a id="dl" href="#" download="ogp.png">ダウンロード</a></div>
+<script>window.TACHIUO_NO_START = true;</script>
+<script src="../game.js"></script>
+<script>
+  if (location.search.includes('capture')) document.body.classList.add('capture');
+  const cv = document.getElementById('ogp');
+  window.TachiuoGyutto.renderOGP(cv);
+  document.getElementById('dl').addEventListener('click', (e) => {
+    e.currentTarget.href = cv.toDataURL('image/png');
+  });
+</script>
+</body>
+</html>
