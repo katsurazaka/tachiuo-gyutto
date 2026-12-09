@@ -36,6 +36,7 @@ const CONFIG = {
   muBody: 0.85,         // 胴体を握っているときの mu の倍率（首元との境目はなめらかに変わる）
   fistHalf: 12.5,       // 拳の半分の高さ(px)
   bendAt: 50,           // 写真の瞬間に damage がこれ以上だと、手の上から曲がって写る
+  tenseMargin: 0.1,     // 潰れラインのこれだけ手前から「キツそうな顔」になる（潰れる前の合図）
 
   // 潰れ
   crushRate: 120,
@@ -65,7 +66,7 @@ const CONFIG = {
   thrash: { warn: 0.3, dur: 0.4, load: 7, force: 2600 },
   wind: { base: 220, amp: 160 },
 
-  timing: { intro: 2.6, receive: 1.2, ready: 2.4, countdown: 3.0, afterDrop: 1.0, shutter: 0.8, cardMin: 0.6 },
+  timing: { intro: 2.6, receive: 1.2, ready: 2.4, countdown: 3.0, afterDrop: 1.0, shutter: 0.8, cardMin: 0.6, stamp: 0.45 },
 
   score: {
     band: 14,           // ガイドとの頭の位置のずれ、ここまでは満点
@@ -81,7 +82,9 @@ const CONFIG = {
 // skip: true のステージは使わない（あとで戻せるように残してある）
 // dual の fish / target / spec は [左の手, 右の手]。spec で魚ごとの値を上書きできる
 const STAGES_ALL = [
+  // 1面は練習なので、小さいタチウオでも潰れにくくしてある（ふつうは 0.55）
   { title: '両手で1匹', mode: 'both', fish: [3], weather: 'clear', target: 250, thrash: null,
+    spec: [{ crushLine: 0.8 }],
     hint: '押すとにぎる・離すとゆるむ・上下で高さ調整' },
   { title: '片手で1匹', mode: 'one', fish: [4], weather: 'clear', target: 240, thrash: [2.4, 3.8],
     hint: '片手だと滑りやすい！ にぎにぎして持とう' },
@@ -89,7 +92,7 @@ const STAGES_ALL = [
     hint: '雨でヌルヌル。重いけど潰さないで…' },
   // 左右で「ちょうどいい握力」の範囲がずれているので、同じリズムで押すと片方が滑るか潰れる
   { title: '両手に1匹ずつ', mode: 'dual', fish: [3, 5], weather: 'wind', target: [236, 262], thrash: [1.8, 3.2],
-    spec: [{ mass: 0.22, crushLine: 0.42 }, { mass: 0.6, crushLine: 0.85 }],
+    spec: [{ mass: 0.22, crushLine: 0.42 }, { mass: 0.55, crushLine: 0.88 }],   // 右：練習すれば無傷で撮れる幅（反応0.15秒なら無傷、0.25秒だと潰すか滑る）
     hint: '左：小さくて潰れやすい ／ 右：重くて滑りやすい' },
 ];
 const STAGES = STAGES_ALL.filter((st) => !st.skip);
@@ -718,9 +721,9 @@ function startStage(i) {
   G.splashes = [];
   setWeather(st.weather);
   if (st.mode === 'both') {
-    G.holders = [makeHolder(st.fish[0], CX + 2, CONFIG.handFactor.two, 2, 0)];
+    G.holders = [makeHolder(st.fish[0], CX + 2, CONFIG.handFactor.two, 2, 0, st.spec && st.spec[0])];
   } else if (st.mode === 'one') {
-    G.holders = [makeHolder(st.fish[0], CX + 42, CONFIG.handFactor.one, 1, 0.04)];
+    G.holders = [makeHolder(st.fish[0], CX + 42, CONFIG.handFactor.one, 1, 0.04, st.spec && st.spec[0])];
   } else {
     G.holders = [
       makeHolder(st.fish[0], CX - 54, CONFIG.handFactor.one, 1, -0.05, st.spec && st.spec[0]),
@@ -817,8 +820,14 @@ function update(dt) {
     updateShot(dt);
   } else if (G.state === 'shutter') {
     if (G.stateT >= CONFIG.timing.shutter) { G.state = 'photo'; G.stateT = 0; }
-  } else if (G.state === 'photo' && BOT && G.stateT > 1.5) {
-    nextStage();
+  } else if (G.state === 'photo') {
+    const res = G.results[G.results.length - 1];
+    if (res && res.stamp && !res.stamped && G.stateT >= CONFIG.timing.stamp + 0.12) {
+      res.stamped = true;
+      Sound.pop();
+      vibrate(20);
+    }
+    if (BOT && G.stateT > 1.5) nextStage();
   }
 
   if (G.flash > 0) G.flash = Math.max(0, G.flash - dt * 2.4);
@@ -837,10 +846,12 @@ function popup(text, x, y, color, size) {
 // ===================================================================
 // 採点と写真
 // ===================================================================
-function personExpr(holders, state) {
+// 表情：smile（ちょうどいい）→ tense（潰れる手前）→ strain（潰している）/ panic（滑っている）/ despair（落とした）
+function personExpr(holders) {
   if (holders.some((h) => h.dropped)) return 'despair';
   if (holders.some((h) => h.slipping)) return 'panic';
-  if (holders.some((h) => h.grip > h.spec.crushLine - 0.03)) return 'strain';
+  if (holders.some((h) => h.grip > h.spec.crushLine)) return 'strain';
+  if (holders.some((h) => h.grip > h.spec.crushLine - CONFIG.tenseMargin)) return 'tense';
   return 'smile';
 }
 
@@ -875,6 +886,7 @@ function takePhoto() {
     count: per.length,
   };
   res.caption = makeCaption(res, st);
+  res.stamp = makeStamp(res);
   for (const h of G.holders) bendForPhoto(h);   // 写真の瞬間だけ：強く握って曲がっちゃった
   res.sticker = capturePhoto(res.blur);
   G.results.push(res);
@@ -914,10 +926,45 @@ function makeCaption(res, st) {
   if (res.blur) return 'ブレちゃった…';
   if (res.pose < 0.5) return 'ちょっと低かった…';
   if (maxDmg >= 15) return 'ちょっとギュッ';
+  if (isPerfect(res)) return pick(['ベストショット！', '映えてる！']);
   if (st.mode === 'dual') return '両手にタチウオ！';
   if (st.fish[0] === 5) return 'ドラゴン級！';
   if (st.fish[0] === 4) return 'いい型！';
   return '小さくてかわいい';
+}
+
+function isPerfect(res) {
+  return res.dropped === 0 && !res.blur && res.beauty >= 95 && res.pose >= 0.95 && res.stab >= 0.9;
+}
+
+/** 写真に押すハンコ（なければ null） */
+function makeStamp(res) {
+  const maxDmg = Math.max(0, ...res.per.filter((p) => !p.dropped).map((p) => p.damage));
+  if (res.dropped === res.count) return { text: 'ボウズ', color: '#3d8fe8' };
+  if (res.dropped > 0) return { text: '逃げた', color: '#3d8fe8' };
+  if (res.bent) return { text: 'くにゃ', color: '#a35ad6' };
+  if (maxDmg >= 40) return { text: 'ギュッ', color: '#f0402f' };
+  if (isPerfect(res)) return { text: 'PERFECT', color: '#f2a100' };
+  if (res.score >= 75) return { text: 'ナイス', color: '#2fb463' };
+  return null;
+}
+
+/** ハンコ。k：0→1 で押される演出 */
+function drawStamp(c, x, y, s, stamp, k = 1) {
+  if (!stamp || k <= 0) return;
+  const pop = k < 1 ? 1.7 - 0.7 * k : 1;
+  c.save();
+  c.translate(x, y); c.rotate(-0.22); c.scale(s * pop, s * pop);
+  c.globalAlpha *= Math.min(1, k * 1.5);
+  c.fillStyle = 'rgba(255,253,246,0.93)';
+  ellipse(c, 0, 0, 34, 34); c.fill();
+  c.strokeStyle = stamp.color;
+  c.lineWidth = 3.2; ellipse(c, 0, 0, 31, 31); c.stroke();
+  c.lineWidth = 1.2; ellipse(c, 0, 0, 26, 26); c.stroke();
+  txt(c, 'TACHIUO', 0, -16, 6.5, { color: stamp.color });
+  txt(c, '★ ★ ★', 0, 17, 6.5, { color: stamp.color });
+  txt(c, stamp.text, 0, 1, stamp.text.length > 4 ? 10.5 : 17, { color: stamp.color });
+  c.restore();
 }
 
 function tinted(src, color) {
@@ -1338,7 +1385,7 @@ function drawFish(c, h) {
 }
 
 // ===================================================================
-// 描画：人物（オリジナル：オレンジのダウン、ニット帽）
+// 描画：人物（オリジナル：青いロングダウン、耳あて、困り眉）
 // ===================================================================
 const COAT = { main: '#2f63d6', dark: '#1c3c96', light: '#6592f2', line: 'rgba(8,24,90,0.45)', hi: 'rgba(190,215,255,0.5)', zip: 'rgba(8,18,70,0.6)' };
 const HAIR = '#3b2520';
@@ -1373,57 +1420,105 @@ function drawCharacter(c, scene) {
   c.fillStyle = 'rgba(0,0,0,0.22)';
   ellipse(c, CX, GROUND_Y, 72, 9); c.fill();
 
-  // 後ろ髪
-  c.fillStyle = HAIR;
-  rr(c, px - 28, 100 + by, 56, 96, 20); c.fill();
+  const hy = 116 + by;   // 顔の中心
 
-  // ブーツ
+  // 後ろ髪（ロング。肩からダウンの中へ）
+  c.fillStyle = HAIR;
+  c.beginPath();
+  c.moveTo(px - 35, hy - 10);
+  c.bezierCurveTo(px - 46, hy + 20, px - 50, hy + 50, px - 44, 204 + by);
+  c.lineTo(px + 44, 204 + by);
+  c.bezierCurveTo(px + 50, hy + 50, px + 46, hy + 20, px + 35, hy - 10);
+  c.closePath(); c.fill();
+
+  // 長靴（青と白）
   for (const sgn of [-1, 1]) {
     const x = CX + sgn * 20;
-    c.fillStyle = '#22304a'; rr(c, x - 15, 568, 30, 42, 7); c.fill();
-    c.fillStyle = '#121418'; rr(c, x - 17, 602, 34, 9, 4); c.fill();
-    c.fillStyle = '#e8eef8'; c.fillRect(x - 15, 586, 30, 3);
+    c.fillStyle = '#2d5bc8'; rr(c, x - 15, 566, 30, 44, 8); c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.25)'; rr(c, x - 11, 572, 5, 26, 2.5); c.fill();
+    c.fillStyle = '#eef3fb'; rr(c, x - 16, 596, 32, 5, 2); c.fill();
+    c.fillStyle = '#1b2442'; rr(c, x - 17, 602, 34, 9, 4.5); c.fill();
   }
 
   // ロングダウン
   const top = 176 + by;
-  c.beginPath();
-  c.moveTo(px - 46, top);
-  c.quadraticCurveTo(px - 52, 360, px - 58, 576);
-  c.quadraticCurveTo(px, 588, px + 58, 576);
-  c.quadraticCurveTo(px + 52, 360, px + 46, top);
-  c.quadraticCurveTo(px, top - 16, px - 46, top);
-  c.closePath();
-  let g = c.createLinearGradient(px - 58, 0, px + 58, 0);
-  g.addColorStop(0, COAT.dark); g.addColorStop(0.3, COAT.main); g.addColorStop(0.55, COAT.light); g.addColorStop(1, COAT.dark);
+  const coatPath = () => {
+    c.beginPath();
+    c.moveTo(px - 44, top + 2);
+    c.bezierCurveTo(px - 54, top + 8, px - 52, 360, px - 60, 574);
+    c.quadraticCurveTo(px, 590, px + 60, 574);
+    c.bezierCurveTo(px + 52, 360, px + 54, top + 8, px + 44, top + 2);
+    c.quadraticCurveTo(px, top - 16, px - 44, top + 2);
+    c.closePath();
+  };
+  coatPath();
+  let g = c.createLinearGradient(px - 60, 0, px + 60, 0);
+  g.addColorStop(0, COAT.dark); g.addColorStop(0.28, COAT.main); g.addColorStop(0.52, COAT.light); g.addColorStop(0.75, COAT.main); g.addColorStop(1, COAT.dark);
   c.fillStyle = g;
   c.fill();
-  // キルティング（シェブロン）
   c.save();
   c.clip();
-  c.strokeStyle = COAT.line;
-  c.lineWidth = 1.6;
-  for (let y = top + 26; y < 580; y += 30) {
-    c.beginPath();
-    c.moveTo(px - 62, y - 6); c.lineTo(px, y + 6); c.lineTo(px + 62, y - 6);
-    c.stroke();
+  // キルティング（シェブロン）：羽毛でふくらんだ感じに、線の間を明るく
+  for (let y = top + 30; y < 610; y += 34) {
+    c.strokeStyle = 'rgba(205,225,255,0.13)'; c.lineWidth = 12;
+    c.beginPath(); c.moveTo(px - 64, y - 33); c.lineTo(px, y - 15); c.lineTo(px + 64, y - 33); c.stroke();
+    c.strokeStyle = 'rgba(5,15,60,0.18)'; c.lineWidth = 5;
+    c.beginPath(); c.moveTo(px - 64, y - 20); c.lineTo(px, y - 2); c.lineTo(px + 64, y - 20); c.stroke();
+    c.strokeStyle = COAT.line; c.lineWidth = 1.7;
+    c.beginPath(); c.moveTo(px - 64, y - 18); c.lineTo(px, y); c.lineTo(px + 64, y - 18); c.stroke();
   }
-  c.strokeStyle = COAT.zip;
-  c.lineWidth = 2;
-  c.beginPath(); c.moveTo(px + 1, top - 6); c.lineTo(px + 2, 582); c.stroke();
+  // 前立て（ファスナーとスナップ）
+  c.strokeStyle = COAT.zip; c.lineWidth = 2;
+  c.beginPath(); c.moveTo(px + 1, top - 6); c.lineTo(px + 2, 584); c.stroke();
+  c.strokeStyle = 'rgba(8,18,70,0.3)'; c.lineWidth = 1.2;
+  c.beginPath(); c.moveTo(px + 9, top + 4); c.lineTo(px + 11, 584); c.stroke();
+  for (let y = top + 40; y < 560; y += 52) {
+    c.fillStyle = '#d6deea'; ellipse(c, px + 10, y, 2.2, 2.2); c.fill();
+  }
+  // ポケット
+  for (const sg of [-1, 1]) {
+    c.strokeStyle = 'rgba(8,18,70,0.55)'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(px + sg * 30, 392); c.lineTo(px + sg * 37, 424); c.stroke();
+  }
+  // すその影
+  c.fillStyle = 'rgba(10,25,80,0.25)';
+  c.fillRect(px - 70, 566, 140, 30);
   c.restore();
+  // ファスナーの引き手
+  c.fillStyle = '#e8edf5'; rr(c, px - 1, top + 6, 4, 9, 1.5); c.fill();
   // 胸のワッペン（魚）
   c.fillStyle = '#fff3d6';
-  ellipse(c, px + 24, top + 26, 7, 3.2); c.fill();
-  c.beginPath(); c.moveTo(px + 30, top + 26); c.lineTo(px + 35, top + 22); c.lineTo(px + 35, top + 30); c.fill();
+  ellipse(c, px - 25, top + 30, 7, 3.2); c.fill();
+  c.beginPath(); c.moveTo(px - 31, top + 30); c.lineTo(px - 36, top + 26); c.lineTo(px - 36, top + 34); c.fill();
+  c.fillStyle = '#2a3a70'; ellipse(c, px - 21, top + 29.4, 0.9, 0.9); c.fill();
 
-  // マフラー
-  c.fillStyle = '#efe9e0';
-  rr(c, px - 26, 136 + by, 52, 36, 14); c.fill();
-  c.strokeStyle = 'rgba(120,100,80,0.18)'; c.lineWidth = 1;
-  for (let k = 0; k < 4; k++) { c.beginPath(); c.moveTo(px - 22, 145 + k * 7 + by); c.lineTo(px + 22, 145 + k * 7 + by); c.stroke(); }
+  // スタンドカラー
+  g = c.createLinearGradient(px - 36, 0, px + 36, 0);
+  g.addColorStop(0, COAT.dark); g.addColorStop(0.5, COAT.light); g.addColorStop(1, COAT.dark);
+  c.fillStyle = g;
+  rr(c, px - 36, 150 + by, 72, 36, 16); c.fill();
+  c.strokeStyle = COAT.line; c.lineWidth = 1.4;
+  c.beginPath(); c.moveTo(px - 32, 168 + by); c.quadraticCurveTo(px, 175 + by, px + 32, 168 + by); c.stroke();
 
-  drawHead(c, px, 114 + by, expr, t);
+  // マフラー（たれた端っこ＋首まわり）
+  c.save();
+  c.translate(px + 15, 160 + by); c.rotate(-0.12);
+  c.fillStyle = '#f1e9dc'; rr(c, -7, 0, 15, 50, 5); c.fill();
+  c.fillStyle = '#e46f7f'; c.fillRect(-7, 30, 15, 4); c.fillRect(-7, 37, 15, 2);
+  c.strokeStyle = '#efe4d2'; c.lineWidth = 1.6; c.lineCap = 'round';
+  for (let k = -5; k <= 5; k += 2.5) { c.beginPath(); c.moveTo(k, 50); c.lineTo(k, 56); c.stroke(); }
+  c.restore();
+  c.fillStyle = '#f4ede2';
+  rr(c, px - 28, 138 + by, 56, 32, 14); c.fill();
+  c.fillStyle = '#e46f7f'; c.fillRect(px - 27, 157 + by, 54, 3.5);
+  c.strokeStyle = 'rgba(130,105,80,0.2)'; c.lineWidth = 1;
+  for (let x = px - 23; x <= px + 23; x += 4.5) { c.beginPath(); c.moveTo(x, 141 + by); c.lineTo(x, 167 + by); c.stroke(); }
+
+  // 頭は少し大きめに（かわいさ優先の頭身）
+  c.save();
+  c.translate(px, hy); c.scale(1.15, 1.15);
+  drawHead(c, 0, 0, expr, t);
+  c.restore();
 
   // 腕
   const SH = { l: { x: px - 42, y: 186 + by }, r: { x: px + 42, y: 186 + by } };
@@ -1468,29 +1563,90 @@ function drawCharacter(c, scene) {
 }
 
 // ---- 一人称の視点：自分の手とタチウオ、向こうで撮ってくれる友だち
+// 撮ってくれる友だち（緑のダウン、からし色のニット帽）
 function drawPhotographer(c, x) {
   const y = 548;
   c.fillStyle = 'rgba(0,0,0,0.2)';
-  ellipse(c, x, y, 22, 4); c.fill();
-  c.fillStyle = '#2b2f3a';
-  rr(c, x - 10, y - 32, 8, 32, 3); c.fill();
-  rr(c, x + 2, y - 32, 8, 32, 3); c.fill();
-  c.fillStyle = '#4c8c64';
-  rr(c, x - 17, y - 84, 34, 58, 10); c.fill();
-  c.fillStyle = '#f2d2bb';
-  ellipse(c, x, y - 96, 11, 12); c.fill();
-  c.fillStyle = '#d8b14a';
-  c.beginPath(); c.arc(x, y - 100, 12, Math.PI, Math.PI * 2); c.fill();
-  // カメラ（顔の前）
-  c.strokeStyle = '#4c8c64'; c.lineWidth = 7; c.lineCap = 'round';
-  c.beginPath(); c.moveTo(x - 14, y - 76); c.lineTo(x - 13, y - 92); c.moveTo(x + 14, y - 76); c.lineTo(x + 13, y - 92); c.stroke();
-  c.fillStyle = '#1e1f24'; rr(c, x - 14, y - 101, 28, 17, 3); c.fill();
-  c.fillStyle = '#555a66'; ellipse(c, x, y - 92, 6, 6); c.fill();
-  c.fillStyle = '#9fb4d8'; ellipse(c, x, y - 92, 3, 3); c.fill();
+  ellipse(c, x, y, 24, 4.5); c.fill();
+  // 脚と靴
+  c.fillStyle = '#34405a';
+  rr(c, x - 11, y - 30, 9, 28, 3); c.fill();
+  rr(c, x + 2, y - 30, 9, 28, 3); c.fill();
+  c.fillStyle = '#7a4f34';
+  rr(c, x - 14, y - 7, 13, 8, 3.5); c.fill();
+  rr(c, x + 1, y - 7, 13, 8, 3.5); c.fill();
+  // ダウン
+  const top = y - 86;
+  const body = () => {
+    c.beginPath();
+    c.moveTo(x - 16, top);
+    c.quadraticCurveTo(x - 26, y - 60, x - 22, y - 25);
+    c.quadraticCurveTo(x, y - 19, x + 22, y - 25);
+    c.quadraticCurveTo(x + 26, y - 60, x + 16, top);
+    c.quadraticCurveTo(x, top - 6, x - 16, top);
+    c.closePath();
+  };
+  body();
+  const g = c.createLinearGradient(x - 24, 0, x + 24, 0);
+  g.addColorStop(0, '#2f7a54'); g.addColorStop(0.45, '#58b585'); g.addColorStop(1, '#2f7a54');
+  c.fillStyle = g; c.fill();
+  c.save(); c.clip();
+  c.strokeStyle = 'rgba(10,50,30,0.45)'; c.lineWidth = 1.2;
+  for (let yy = top + 12; yy < y - 20; yy += 11) {
+    c.beginPath(); c.moveTo(x - 30, yy - 2); c.quadraticCurveTo(x, yy + 3, x + 30, yy - 2); c.stroke();
+  }
+  c.strokeStyle = 'rgba(10,40,25,0.55)'; c.lineWidth = 1.2;
+  c.beginPath(); c.moveTo(x, top - 3); c.lineTo(x, y - 20); c.stroke();
+  c.restore();
+  // マフラー
+  c.fillStyle = '#e0614f'; rr(c, x - 13, top - 7, 26, 10, 5); c.fill();
+  c.fillRect(x + 5, top, 6, 16);
+
+  // 頭
+  const hy = y - 104;
+  c.fillStyle = '#5a3a28';
+  ellipse(c, x, hy - 1, 17, 16.5); c.fill();
+  c.fillStyle = '#fbe3d2';
+  ellipse(c, x, hy + 2, 14, 13.5); c.fill();
+  c.fillStyle = 'rgba(250,130,145,0.55)';
+  ellipse(c, x - 9, hy + 8, 3.6, 2.2); c.fill();
+  ellipse(c, x + 9, hy + 8, 3.6, 2.2); c.fill();
+  // にっこり口
+  c.strokeStyle = '#a0505a'; c.lineWidth = 1.3; c.lineCap = 'round';
+  c.beginPath(); c.arc(x, hy + 9.5, 3, 0.15 * Math.PI, 0.85 * Math.PI); c.stroke();
+  // 横の髪
+  c.fillStyle = '#5a3a28';
+  for (const sg of [-1, 1]) {
+    c.beginPath(); c.moveTo(x + sg * 14, hy - 6); c.quadraticCurveTo(x + sg * 18, hy + 6, x + sg * 14, hy + 12); c.lineTo(x + sg * 11, hy + 2); c.closePath(); c.fill();
+  }
+  // ニット帽
+  c.fillStyle = '#f0b23c';
+  c.beginPath(); c.arc(x, hy - 5, 16.5, Math.PI, Math.PI * 2); c.closePath(); c.fill();
+  c.strokeStyle = 'rgba(150,90,20,0.35)'; c.lineWidth = 1;
+  for (let k = -12; k <= 12; k += 4) { c.beginPath(); c.moveTo(x + k * 0.8, hy - 19); c.lineTo(x + k, hy - 7); c.stroke(); }
+  c.fillStyle = '#e0952a'; rr(c, x - 17.5, hy - 9, 35, 8, 4); c.fill();
+  c.fillStyle = '#fff'; ellipse(c, x, hy - 23, 5.5, 5); c.fill();
+
+  // 腕（カメラを顔の前で構える）
+  c.strokeStyle = '#3f9467'; c.lineWidth = 9; c.lineCap = 'round';
+  c.beginPath(); c.moveTo(x - 16, top + 8); c.quadraticCurveTo(x - 25, hy + 14, x - 16, hy + 2); c.stroke();
+  c.beginPath(); c.moveTo(x + 16, top + 8); c.quadraticCurveTo(x + 25, hy + 14, x + 16, hy + 2); c.stroke();
+  // カメラ
+  c.fillStyle = '#2a2d35'; rr(c, x - 15, hy - 6, 30, 13, 3.5); c.fill();
+  c.fillStyle = '#2a2d35'; rr(c, x - 6, hy - 9, 10, 4, 1.5); c.fill();
+  c.fillStyle = '#555a66'; ellipse(c, x, hy + 0.5, 5.5, 5.5); c.fill();
+  c.fillStyle = '#9fc0ea'; ellipse(c, x, hy + 0.5, 3, 3); c.fill();
+  c.fillStyle = '#fff'; ellipse(c, x - 1, hy - 0.5, 1, 1); c.fill();
+  c.fillStyle = '#ffe250'; rr(c, x + 8, hy - 4, 4, 3, 1); c.fill();
+  // 手袋（クリーム色のミトン）
+  c.fillStyle = '#efe6d6';
+  ellipse(c, x - 16, hy + 1, 4.8, 5.5); c.fill();
+  ellipse(c, x + 16, hy + 1, 4.8, 5.5); c.fill();
+
   if (G.flash > 0.2) {
-    const g = c.createRadialGradient(x, y - 98, 0, x, y - 98, 60);
-    g.addColorStop(0, 'rgba(255,255,255,0.95)'); g.addColorStop(1, 'rgba(255,255,255,0)');
-    c.fillStyle = g; c.fillRect(x - 60, y - 158, 120, 120);
+    const fg = c.createRadialGradient(x, hy, 0, x, hy, 60);
+    fg.addColorStop(0, 'rgba(255,255,255,0.95)'); fg.addColorStop(1, 'rgba(255,255,255,0)');
+    c.fillStyle = fg; c.fillRect(x - 60, hy - 60, 120, 120);
   }
 }
 
@@ -1664,136 +1820,242 @@ function drawPeace(c, x, y) {
   ellipse(c, x + 8, y + 2, 5, 4); c.fill();
 }
 
-function drawHead(c, fx, fy, expr, t) {
-  // 横の髪（顔の両側）
-  c.fillStyle = HAIR;
-  for (const sg of [-1, 1]) {
-    c.beginPath();
-    c.moveTo(fx + sg * 23, fy - 12);
-    c.quadraticCurveTo(fx + sg * 30, fy + 16, fx + sg * 24, fy + 40);
-    c.lineTo(fx + sg * 15, fy + 30);
-    c.quadraticCurveTo(fx + sg * 19, fy + 8, fx + sg * 15, fy - 8);
-    c.closePath();
-    c.fill();
+function facePath(c, fx, fy) {
+  c.beginPath();
+  c.moveTo(fx, fy - 26);
+  c.bezierCurveTo(fx + 17, fy - 26, fx + 27, fy - 15, fx + 27, fy + 1);
+  c.bezierCurveTo(fx + 27, fy + 13, fx + 21, fy + 21, fx + 12, fy + 25.5);
+  c.quadraticCurveTo(fx, fy + 30, fx - 12, fy + 25.5);
+  c.bezierCurveTo(fx - 21, fy + 21, fx - 27, fy + 13, fx - 27, fy + 1);
+  c.bezierCurveTo(fx - 27, fy - 15, fx - 17, fy - 26, fx, fy - 26);
+  c.closePath();
+}
+
+// ふつうの目（うるうる）。sg：-1=向かって左の目
+function drawEye(c, x, y, sg, teary, t) {
+  c.fillStyle = '#fff'; ellipse(c, x, y + 0.5, 5.8, 6.8); c.fill();
+  const g = c.createLinearGradient(0, y - 6, 0, y + 7);
+  g.addColorStop(0, '#2a1410'); g.addColorStop(0.5, '#6e3a2a'); g.addColorStop(1, '#d08a5c');
+  c.fillStyle = g; ellipse(c, x + sg * 0.3, y + 1, 5, 6.2); c.fill();
+  c.fillStyle = '#1a0c0a'; ellipse(c, x + sg * 0.3, y + 0.4, 2.4, 3.2); c.fill();
+  // 下の照り返し
+  c.fillStyle = 'rgba(255,215,175,0.55)'; ellipse(c, x + sg * 0.3, y + 4.6, 2.8, 1.3); c.fill();
+  // ハイライト
+  c.fillStyle = '#fff';
+  ellipse(c, x - 1.6, y - 2.2, 2.1, 2.5); c.fill();
+  ellipse(c, x + 2, y + 2.8, 1, 1); c.fill();
+  if (teary) {
+    const w = Math.sin(t * 9 + sg) * 0.4;
+    ellipse(c, x + 1.6, y - 3 + w, 1.1, 1.1); c.fill();
+    c.fillStyle = 'rgba(160,215,255,0.8)'; ellipse(c, x, y + 5.2, 5.6, 2.2); c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.9)'; ellipse(c, x - 2, y + 4.8, 1.6, 0.7); c.fill();
   }
+  // 上まつげ（目じりが少し下がる）
+  drawLash(c, x, y, sg);
+}
+
+function drawLash(c, x, y, sg) {
+  c.strokeStyle = '#24130f'; c.lineCap = 'round'; c.lineJoin = 'round';
+  c.lineWidth = 2.4;
+  c.beginPath();
+  c.moveTo(x - sg * 6.2, y - 4.4);
+  c.quadraticCurveTo(x - sg * 0.5, y - 9, x + sg * 6.4, y - 3);
+  c.lineTo(x + sg * 8, y - 4.6);
+  c.stroke();
+  c.lineWidth = 1.3;
+  c.beginPath(); c.moveTo(x + sg * 5.6, y - 4.6); c.lineTo(x + sg * 7.4, y - 7); c.stroke();
+  // 下まつげ
+  c.strokeStyle = 'rgba(60,30,25,0.6)'; c.lineWidth = 0.9;
+  c.beginPath(); c.moveTo(x + sg * 1.5, y + 7.6); c.lineTo(x + sg * 4.6, y + 6.4); c.stroke();
+}
+
+function drawHead(c, fx, fy, expr, t) {
+  const ey = fy + 6, ex = 11;
+
+  // 頭（後ろの髪のかたまり）
+  c.fillStyle = HAIR;
+  ellipse(c, fx, fy - 5, 32, 31); c.fill();
+
   // 顔
-  c.fillStyle = '#fbe2d0';
-  ellipse(c, fx, fy + 1, 20.5, 22.5); c.fill();
+  facePath(c, fx, fy);
+  let g = c.createRadialGradient(fx - 4, fy + 2, 4, fx, fy + 2, 30);
+  g.addColorStop(0, '#fff0e4'); g.addColorStop(1, '#f7d6c3');
+  c.fillStyle = g; c.fill();
+
+  // 絶望：おでこに青い影とたて線
+  if (expr === 'despair') {
+    c.save(); facePath(c, fx, fy); c.clip();
+    g = c.createLinearGradient(0, fy - 26, 0, fy + 2);
+    g.addColorStop(0, 'rgba(70,90,200,0.55)'); g.addColorStop(1, 'rgba(70,90,200,0)');
+    c.fillStyle = g; c.fillRect(fx - 30, fy - 30, 60, 34);
+    c.restore();
+  }
 
   // 頬
-  c.fillStyle = expr === 'strain' ? 'rgba(245,95,105,0.6)' : 'rgba(250,140,155,0.5)';
-  ellipse(c, fx - 12.5, fy + 9, 5.5, 3.2); c.fill();
-  ellipse(c, fx + 12.5, fy + 9, 5.5, 3.2); c.fill();
-  if (expr === 'despair') {
-    c.strokeStyle = 'rgba(80,100,190,0.45)'; c.lineWidth = 1.1;
-    for (let k = 0; k < 5; k++) { c.beginPath(); c.moveTo(fx - 10 + k * 5, fy - 9); c.lineTo(fx - 10 + k * 5, fy - 4); c.stroke(); }
-  }
-
-  // 困り眉（内側が上がる）
-  const lift = { smile: 1.6, strain: 3.2, panic: 3.8, despair: 4.2 }[expr] || 1.6;
-  c.strokeStyle = HAIR;
-  c.lineWidth = 1.7;
-  c.lineCap = 'round';
+  const blush = expr === 'strain' ? 0.75 : expr === 'tense' ? 0.62 : 0.5;
   for (const sg of [-1, 1]) {
-    c.beginPath();
-    c.moveTo(fx + sg * 14, fy - 7);
-    c.quadraticCurveTo(fx + sg * 9, fy - 8.5 - lift * 0.3, fx + sg * 4, fy - 8.5 - lift);
-    c.stroke();
+    g = c.createRadialGradient(fx + sg * 16, fy + 14, 0, fx + sg * 16, fy + 14, 7.5);
+    g.addColorStop(0, `rgba(255,120,140,${blush})`); g.addColorStop(1, 'rgba(255,120,140,0)');
+    c.fillStyle = g; ellipse(c, fx + sg * 16, fy + 14, 8, 5); c.fill();
+    c.strokeStyle = `rgba(230,80,100,${blush * 0.8})`; c.lineWidth = 0.9; c.lineCap = 'round';
+    for (let k = -1; k <= 1; k++) {
+      const x = fx + sg * 16 + k * 2.6;
+      c.beginPath(); c.moveTo(x + 1, fy + 12.3); c.lineTo(x - 1, fy + 15.3); c.stroke();
+    }
   }
 
   // 目
-  const ey = fy + 2, ex = 8.5;
-  if (expr === 'strain') {
-    c.strokeStyle = '#3a2622'; c.lineWidth = 2.2;
-    for (const sg of [-1, 1]) {
+  for (const sg of [-1, 1]) {
+    const x = fx + sg * ex;
+    if (expr === 'strain') {
+      // ＞＜
+      c.strokeStyle = '#24130f'; c.lineWidth = 2.6; c.lineCap = 'round'; c.lineJoin = 'round';
       c.beginPath();
-      c.moveTo(fx + sg * (ex + 4), ey - 3.5); c.lineTo(fx + sg * (ex - 3), ey); c.lineTo(fx + sg * (ex + 4), ey + 3.5);
+      c.moveTo(x + sg * 5, ey - 4.5); c.lineTo(x - sg * 3.5, ey + 0.5); c.lineTo(x + sg * 5, ey + 5);
       c.stroke();
-    }
-  } else {
-    for (const sg of [-1, 1]) {
-      const x = fx + sg * ex;
-      if (expr === 'panic') {
-        c.fillStyle = '#fff'; ellipse(c, x, ey, 4.4, 5.2); c.fill();
-        c.strokeStyle = '#3a2622'; c.lineWidth = 1; c.stroke();
-        c.fillStyle = '#3a2622'; ellipse(c, x, ey + 0.5, 2, 2.4); c.fill();
-      } else {
-        c.fillStyle = '#3a2622'; ellipse(c, x, ey, 3.9, 4.9); c.fill();
-        c.fillStyle = '#8a5340'; ellipse(c, x, ey + 1.6, 2.9, 2.6); c.fill();
-        c.fillStyle = '#2a1a17'; ellipse(c, x, ey + 0.2, 1.8, 2.2); c.fill();
-        c.fillStyle = '#fff';
-        ellipse(c, x - 1.3, ey - 1.9, 1.5, 1.5); c.fill();
-        ellipse(c, x + 1.3, ey + 2, 0.7, 0.7); c.fill();
-      }
-      // まつげ
-      c.strokeStyle = '#2a1a17'; c.lineWidth = 1.5;
-      c.beginPath();
-      c.moveTo(x - 4.3, ey - 3.2);
-      c.quadraticCurveTo(x, ey - 6.4, x + 4.3, ey - 3.2);
-      c.moveTo(x + sg * 4.3, ey - 3.2);
-      c.lineTo(x + sg * 6, ey - 5);
-      c.stroke();
-      if (expr === 'despair') {
-        c.strokeStyle = 'rgba(120,190,255,0.9)'; c.lineWidth = 2.2;
-        c.beginPath(); c.moveTo(x + sg * 1.5, ey + 4.5); c.lineTo(x + sg * 2, ey + 12 + Math.sin(t * 8) * 1.5); c.stroke();
-      }
+    } else if (expr === 'panic') {
+      const j = Math.sin(t * 47 + sg) * 0.5;
+      c.fillStyle = '#fff'; ellipse(c, x, ey + 0.5, 6, 7); c.fill();
+      c.strokeStyle = '#24130f'; c.lineWidth = 1.1; c.stroke();
+      c.fillStyle = '#3a1f18'; ellipse(c, x + j, ey + 1, 2.2, 2.7); c.fill();
+      c.fillStyle = '#fff'; ellipse(c, x + j - 0.7, ey, 0.8, 0.8); c.fill();
+      drawLash(c, x, ey, sg);
+    } else {
+      drawEye(c, x, ey, sg, expr === 'despair', t);
     }
   }
+
+  // 涙
+  if (expr === 'despair') {
+    c.fillStyle = 'rgba(140,205,255,0.85)';
+    for (const sg of [-1, 1]) {
+      const x = fx + sg * (ex + 1.5), y0 = ey + 7;
+      const len = 13 + Math.sin(t * 6 + sg) * 2;
+      c.beginPath();
+      c.moveTo(x - 1.6, y0); c.lineTo(x + 1.6, y0);
+      c.quadraticCurveTo(x + 2.4, y0 + len * 0.6, x + 1.4, y0 + len);
+      c.lineTo(x - 1.4, y0 + len);
+      c.quadraticCurveTo(x - 2.4, y0 + len * 0.6, x - 1.6, y0);
+      c.fill();
+      ellipse(c, x, y0 + len + 1.5, 2.2, 2.6); c.fill();
+    }
+  }
+
+  // 鼻
+  c.fillStyle = 'rgba(205,130,115,0.6)'; ellipse(c, fx + 0.5, fy + 15.5, 0.9, 0.7); c.fill();
 
   // 口
+  const my = fy + 19.5;
   if (expr === 'smile') {
-    // 困り笑い
-    c.fillStyle = '#c44f5d';
-    c.beginPath(); c.moveTo(fx - 4, fy + 11.5); c.quadraticCurveTo(fx, fy + 17, fx + 4, fy + 11.5); c.quadraticCurveTo(fx, fy + 12.8, fx - 4, fy + 11.5); c.fill();
+    // 困り笑い（小さく開いた口）
+    c.fillStyle = '#a8384a';
+    c.beginPath(); c.moveTo(fx - 4.5, my); c.quadraticCurveTo(fx, my + 1.2, fx + 4.5, my); c.quadraticCurveTo(fx + 3, my + 6.5, fx, my + 6.5); c.quadraticCurveTo(fx - 3, my + 6.5, fx - 4.5, my); c.fill();
+    c.fillStyle = '#f08a98'; ellipse(c, fx, my + 4.8, 2.4, 1.4); c.fill();
   } else if (expr === 'strain') {
-    c.fillStyle = '#fff'; rr(c, fx - 5.5, fy + 11, 11, 5, 2); c.fill();
-    c.strokeStyle = '#a0505a'; c.lineWidth = 0.9; rr(c, fx - 5.5, fy + 11, 11, 5, 2); c.stroke();
-    c.beginPath(); c.moveTo(fx - 5.5, fy + 13.5); c.lineTo(fx + 5.5, fy + 13.5); c.stroke();
+    c.fillStyle = '#fff'; rr(c, fx - 5.5, my - 0.5, 11, 5.5, 2.5); c.fill();
+    c.strokeStyle = '#a0505a'; c.lineWidth = 0.9; rr(c, fx - 5.5, my - 0.5, 11, 5.5, 2.5); c.stroke();
+    c.beginPath(); c.moveTo(fx - 5.5, my + 2.2); c.lineTo(fx + 5.5, my + 2.2); c.stroke();
+  } else if (expr === 'tense') {
+    // むぐっ（口をきゅっと結ぶ）
+    c.strokeStyle = '#a0505a'; c.lineWidth = 1.5; c.lineCap = 'round';
+    c.beginPath(); c.moveTo(fx - 4, my + 2.5); c.quadraticCurveTo(fx - 2, my + 0.6, fx, my + 2.2); c.quadraticCurveTo(fx + 2, my + 3.8, fx + 4, my + 1.8); c.stroke();
   } else if (expr === 'panic') {
-    c.strokeStyle = '#a0505a'; c.lineWidth = 1.5;
-    c.beginPath(); c.moveTo(fx - 5, fy + 14);
-    for (let k = 1; k <= 4; k++) c.lineTo(fx - 5 + k * 2.5, fy + 14 + (k % 2 ? -1.8 : 0));
+    c.strokeStyle = '#a0505a'; c.lineWidth = 1.5; c.lineCap = 'round'; c.lineJoin = 'round';
+    c.beginPath(); c.moveTo(fx - 5, my + 2);
+    for (let k = 1; k <= 4; k++) c.lineTo(fx - 5 + k * 2.5, my + 2 + (k % 2 ? -1.8 : 0));
     c.stroke();
   } else {
-    c.fillStyle = '#7a2f3a'; ellipse(c, fx, fy + 15, 4.5, 5); c.fill();
-    c.fillStyle = '#e07a88'; ellipse(c, fx, fy + 17.5, 2.8, 1.8); c.fill();
+    c.fillStyle = '#7a2f3a';
+    c.beginPath(); c.moveTo(fx - 5, my + 1); c.quadraticCurveTo(fx, my - 1.5, fx + 5, my + 1); c.quadraticCurveTo(fx + 4, my + 8, fx, my + 8); c.quadraticCurveTo(fx - 4, my + 8, fx - 5, my + 1); c.fill();
+    c.fillStyle = '#e07a88'; ellipse(c, fx, my + 6.3, 2.8, 1.5); c.fill();
   }
 
-  // 汗
-  if (expr === 'strain' || expr === 'panic') {
-    c.fillStyle = 'rgba(130,195,255,0.95)';
-    const sx = fx + 19, sy = fy - 4 + Math.sin(t * 7) * 1.5;
-    c.beginPath(); c.moveTo(sx, sy - 6); c.quadraticCurveTo(sx + 5, sy + 2, sx, sy + 3); c.quadraticCurveTo(sx - 5, sy + 2, sx, sy - 6); c.fill();
+  // 横の髪（顔の両側に長くたれる）
+  c.fillStyle = HAIR;
+  for (const sg of [-1, 1]) {
+    c.beginPath();
+    c.moveTo(fx + sg * 22, fy - 16);
+    c.quadraticCurveTo(fx + sg * 34, fy + 10, fx + sg * 31, fy + 42);
+    c.lineTo(fx + sg * 26, fy + 32);
+    c.lineTo(fx + sg * 23, fy + 38);
+    c.quadraticCurveTo(fx + sg * 26, fy + 8, fx + sg * 19, fy - 6);
+    c.closePath();
+    c.fill();
   }
 
   // 前髪
+  const pts = [[29, 3], [24, -13], [19, -6], [13, -16], [8, -9], [2, -17], [-3, -8], [-9, -16], [-15, -7], [-20, -14], [-25, -5], [-27, -12], [-29, 3]];
   c.fillStyle = HAIR;
   c.beginPath();
-  c.moveTo(fx - 22, fy - 2);
-  c.quadraticCurveTo(fx - 23, fy - 21, fx, fy - 21);
-  c.quadraticCurveTo(fx + 23, fy - 21, fx + 22, fy - 2);
-  c.quadraticCurveTo(fx + 17, fy - 9, fx + 13, fy - 9);
-  c.quadraticCurveTo(fx + 10, fy - 5, fx + 6, fy - 10);
-  c.quadraticCurveTo(fx + 2, fy - 6, fx - 3, fy - 10);
-  c.quadraticCurveTo(fx - 8, fy - 5, fx - 12, fy - 10);
-  c.quadraticCurveTo(fx - 17, fy - 8, fx - 22, fy - 2);
+  c.moveTo(fx + 31, fy + 4);
+  c.lineTo(fx + pts[0][0], fy + pts[0][1]);
+  for (let i = 1; i < pts.length; i++) {
+    const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+    const tip = y1 > y0;
+    const cpx = tip ? x0 : x1;
+    c.quadraticCurveTo(fx + cpx, fy + (y0 + y1) / 2, fx + x1, fy + y1);
+  }
+  c.lineTo(fx - 31, fy + 4);
+  c.bezierCurveTo(fx - 33, fy - 30, fx - 16, fy - 37, fx, fy - 37);
+  c.bezierCurveTo(fx + 16, fy - 37, fx + 33, fy - 30, fx + 31, fy + 4);
   c.closePath();
   c.fill();
+  // 髪のつや（天使の輪）
+  c.strokeStyle = 'rgba(255,225,205,0.3)'; c.lineWidth = 3; c.lineCap = 'round';
+  c.beginPath(); c.arc(fx, fy - 4, 27, Math.PI * 1.18, Math.PI * 1.42); c.stroke();
+  c.beginPath(); c.arc(fx, fy - 4, 27, Math.PI * 1.55, Math.PI * 1.78); c.stroke();
+  // 毛束の線
+  c.strokeStyle = 'rgba(0,0,0,0.22)'; c.lineWidth = 0.9;
+  for (const [x, y] of [[13, -16], [2, -17], [-9, -16], [-20, -14]]) {
+    c.beginPath(); c.moveTo(fx + x * 0.6, fy - 30); c.quadraticCurveTo(fx + x * 0.9, fy - 24, fx + x, fy + y - 1); c.stroke();
+  }
 
-  // ニット帽
-  c.fillStyle = '#f4efe6';
-  c.beginPath(); c.arc(fx, fy - 14, 24, Math.PI, Math.PI * 2); c.closePath(); c.fill();
-  c.fillStyle = '#ef8fa6';
-  c.beginPath();
-  c.arc(fx, fy - 14, 24, Math.PI * 1.1, Math.PI * 1.9);
-  c.arc(fx, fy - 14, 17, Math.PI * 1.85, Math.PI * 1.15, true);
-  c.closePath(); c.fill();
-  c.fillStyle = '#e8e0d2';
-  rr(c, fx - 26, fy - 21, 52, 12, 5); c.fill();
-  c.strokeStyle = 'rgba(150,130,100,0.35)'; c.lineWidth = 1;
-  for (let x = fx - 22; x <= fx + 22; x += 4) { c.beginPath(); c.moveTo(x, fy - 19); c.lineTo(x, fy - 11); c.stroke(); }
-  c.fillStyle = '#ffffff';
-  ellipse(c, fx, fy - 40, 8, 7.5); c.fill();
+  // 困り眉（前髪の上に透けて見える。内側が上がる）
+  const lift = { smile: 2.2, tense: 3.2, strain: 3.6, panic: 4.2, despair: 4.8 }[expr] || 2.2;
+  for (const sg of [-1, 1]) {
+    const x = fx + sg * ex;
+    const brow = () => {
+      c.beginPath();
+      c.moveTo(x + sg * 7, ey - 9);
+      c.quadraticCurveTo(x + sg * 1, ey - 11.5 - lift * 0.4, x - sg * 5.5, ey - 11 - lift);
+    };
+    c.lineCap = 'round';
+    brow(); c.strokeStyle = 'rgba(255,236,224,0.65)'; c.lineWidth = 4.2; c.stroke();
+    brow(); c.strokeStyle = '#4a2a22'; c.lineWidth = 1.9; c.stroke();
+  }
+  if (expr === 'despair') {
+    c.strokeStyle = 'rgba(70,90,200,0.6)'; c.lineWidth = 1.1;
+    for (let k = 0; k < 5; k++) { c.beginPath(); c.moveTo(fx - 8 + k * 4, fy - 16); c.lineTo(fx - 8 + k * 4, fy - 9); c.stroke(); }
+  }
+
+  // ふわふわの耳あて
+  c.strokeStyle = '#e8819b'; c.lineWidth = 4.2; c.lineCap = 'round';
+  c.beginPath(); c.arc(fx, fy + 1, 31.5, Math.PI * 1.04, Math.PI * 1.96); c.stroke();
+  c.strokeStyle = 'rgba(255,255,255,0.45)'; c.lineWidth = 1.2;
+  c.beginPath(); c.arc(fx, fy + 0.5, 31.5, Math.PI * 1.3, Math.PI * 1.5); c.stroke();
+  for (const sg of [-1, 1]) {
+    const mx = fx + sg * 31, my2 = fy + 3;
+    c.fillStyle = '#f6b8c8';
+    for (let k = 0; k < 9; k++) {
+      const a = (k / 9) * Math.PI * 2;
+      ellipse(c, mx + Math.cos(a) * 8.5, my2 + Math.sin(a) * 8.5, 3.6, 3.6); c.fill();
+    }
+    ellipse(c, mx, my2, 9.5, 9.5); c.fill();
+    c.fillStyle = '#fbd7e1'; ellipse(c, mx - 1.5, my2 - 1.5, 6.5, 6.5); c.fill();
+    c.fillStyle = 'rgba(255,255,255,0.8)'; ellipse(c, mx - 3, my2 - 3.5, 2.2, 1.6); c.fill();
+  }
+
+  // 汗
+  if (expr === 'strain' || expr === 'panic' || expr === 'tense') {
+    const drop = (sx, sy, s) => {
+      c.beginPath(); c.moveTo(sx, sy - 6 * s); c.quadraticCurveTo(sx + 5 * s, sy + 2 * s, sx, sy + 3 * s); c.quadraticCurveTo(sx - 5 * s, sy + 2 * s, sx, sy - 6 * s);
+      c.fillStyle = 'rgba(140,205,255,0.95)'; c.fill();
+      c.strokeStyle = 'rgba(60,120,200,0.6)'; c.lineWidth = 0.8; c.stroke();
+      c.fillStyle = '#fff'; ellipse(c, sx - 1 * s, sy - 0.5 * s, 0.9 * s, 1.3 * s); c.fill();
+    };
+    drop(fx + 21, fy - 12 + Math.sin(t * 7) * 1.5, 1.1);
+    if (expr === 'panic') drop(fx - 22, fy - 8 + Math.sin(t * 7 + 1) * 1.5, 0.8);
+  }
 }
 
 // ===================================================================
@@ -1954,6 +2216,41 @@ function drawShotUI(c) {
   }
 }
 
+// ---- 一人称視点のときの顔ワイプ（表情で握り加減がわかる）
+const WIPE = {
+  smile: { bg: '#bfe3ff', label: 'いい感じ', col: '#7dffa6' },
+  tense: { bg: '#ffe6a3', label: 'キツいかも', col: '#ffe250' },
+  strain: { bg: '#ffb3a3', label: 'ギュッ！', col: '#ff8a7a' },
+  panic: { bg: '#c9d4ff', label: 'すべる！', col: '#8fd3ff' },
+  despair: { bg: '#9aa3bd', label: 'あぁ…', col: '#c9d4ff' },
+};
+function drawFaceWipe(c, expr) {
+  const w = WIPE[expr] || WIPE.smile;
+  const x = 44, y = 50, r = 32;
+  const shake = expr === 'strain' || expr === 'panic' ? Math.sin(G.time * 55) * 0.8 : 0;
+  c.save();
+  c.fillStyle = 'rgba(0,0,0,0.28)'; ellipse(c, x + 2, y + 3, r + 3.5, r + 3.5); c.fill();
+  c.fillStyle = '#fff'; ellipse(c, x, y, r + 3.5, r + 3.5); c.fill();
+  c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.clip();
+  c.fillStyle = w.bg; c.fillRect(x - r, y - r, r * 2, r * 2);
+  c.translate(x + shake, y + 4);
+  c.scale(0.84, 0.84);
+  // えりとマフラー
+  c.fillStyle = COAT.main; rr(c, -40, 22, 80, 40, 18); c.fill();
+  c.fillStyle = '#f4ede2'; rr(c, -26, 14, 52, 22, 10); c.fill();
+  c.fillStyle = '#e46f7f'; c.fillRect(-25, 28, 50, 3);
+  c.scale(0.86, 0.86);
+  drawHead(c, 0, -2, expr, G.time);
+  c.restore();
+  // 下のふちにラベル
+  c.font = `900 10px ${FONT}`;
+  const lw = c.measureText(w.label).width + 14;
+  c.fillStyle = 'rgba(20,24,30,0.85)';
+  rr(c, x - lw / 2, y + r - 9, lw, 16, 8); c.fill();
+  txt(c, w.label, x, y + r - 0.5, 10, { color: w.col });
+}
+
+
 function drawPopups(c) {
   for (const p of G.popups) {
     const k = p.t / p.life;
@@ -2006,6 +2303,7 @@ function drawPhotoCard(c) {
   drawPhotoBg(c, 30, 48, 300, 410, 14);
   drawStickerFit(c, res.sticker, 36, 74, 288, 380);
   txt(c, res.caption, CX, 76, 28, { color: '#fff', stroke: 'rgba(0,0,0,0.75)', sw: 6 });
+  drawStamp(c, 272, 404, 1, res.stamp, clamp((G.stateT - CONFIG.timing.stamp) / 0.12, 0, 1));
 
   // 内訳
   const items = [['きれいさ', String(res.beauty)], ['構え', Math.round(res.pose * 100) + '%'], ['安定', Math.round(res.stab * 100) + '%']];
@@ -2066,6 +2364,7 @@ function drawFinal(c) {
     const x = x0 + i * (slotW + gap);
     drawPhotoBg(c, x, 60, slotW, 200, 8);
     drawStickerFit(c, r.sticker, x + 2, 64, slotW - 4, 192);
+    drawStamp(c, x + slotW - 18, 238, 0.42, r.stamp);
     txt(c, r.caption, x + slotW / 2, 274, 10, { color: '#ddd', weight: 700 });
     txt(c, `${r.score}点`, x + slotW / 2, 292, 14, { color: '#ffe250' });
   });
@@ -2216,6 +2515,7 @@ function render() {
       drawWeatherFx(ctx);
       drawPopups(ctx);
       if (G.state === 'shot') drawShotUI(ctx);
+      if (fpActive() && G.state === 'shot' && G.phase !== 'intro') drawFaceWipe(ctx, personExpr(G.holders));
       if (G.state === 'shutter') drawBubble(ctx, 'カシャ！', false);
       if (G.state === 'photo') drawPhotoCard(ctx);
     }
@@ -2248,31 +2548,47 @@ function makeShareCanvas() {
   const sm = summary();
   c.fillStyle = '#151a20';
   c.fillRect(0, 0, SW, SH);
-  txt(c, 'タチウオ記念撮影', SW / 2, 70, 40, { color: 'rgba(255,255,255,0.8)' });
-  txt(c, 'ギュッ', SW / 2, 150, 110, { color: '#fff', stroke: '#e06a2c', sw: 18 });
-  const n = G.results.length;
-  const slotW = 240, gap = 16, x0 = SW / 2 - (n * slotW + (n - 1) * gap) / 2;
-  G.results.forEach((r, i) => {
+  txt(c, 'タチウオ記念撮影ゲーム', SW / 2, 56, 34, { color: 'rgba(255,255,255,0.8)' });
+  txt(c, 'ギュッ', SW / 2, 128, 92, { color: '#fff', stroke: '#e06a2c', sw: 16 });
+
+  // いちばんいい写真を大きく（顔とタチウオのアップ）
+  const rs = G.results;
+  let best = rs[rs.length - 1];
+  for (const r of rs) if (best && r.score > best.score) best = r;
+  if (best) {
+    const bx = 80, by = 190, bw = SW - 160, bh = 520;
+    drawPhotoBg(c, bx, by, bw, bh, 28);
+    const img = best.sticker;
+    const sx = img.width * 0.04, sw = img.width * 0.92, sh = sw * bh / bw;
+    c.save();
+    rr(c, bx, by, bw, bh, 28); c.clip();
+    c.drawImage(img, sx, img.height * 0.015, sw, sh, bx, by, bw, bh);
+    c.restore();
+    txt(c, best.caption, bx + 40, by + 54, 46, { align: 'left', color: '#fff', stroke: 'rgba(0,0,0,0.75)', sw: 10 });
+    txt(c, `STAGE ${best.stage + 1}　${best.score}点`, bx + 40, by + bh - 40, 32, { align: 'left', color: '#ffe250', stroke: 'rgba(0,0,0,0.7)', sw: 8 });
+    drawStamp(c, bx + bw - 110, by + bh - 110, 2.4, best.stamp);
+  }
+
+  // 全部の写真
+  const n = rs.length;
+  const slotW = 190, gap = 30, x0 = SW / 2 - (n * slotW + (n - 1) * gap) / 2;
+  rs.forEach((r, i) => {
     const x = x0 + i * (slotW + gap);
-    drawPhotoBg(c, x, 240, slotW, 580, 20);
-    drawStickerFit(c, r.sticker, x + 6, 250, slotW - 12, 560);
-    txt(c, r.caption, x + slotW / 2, 860, 26, { color: '#fff' });
-    txt(c, `${r.score}点`, x + slotW / 2, 905, 36, { color: '#ffe250' });
+    drawPhotoBg(c, x, 740, slotW, 300, 16);
+    drawStickerFit(c, r.sticker, x + 6, 746, slotW - 12, 288);
+    drawStamp(c, x + slotW - 34, 1000, 0.9, r.stamp);
+    txt(c, r.caption, x + slotW / 2, 1066, 22, { color: '#fff' });
+    txt(c, `${r.score}点`, x + slotW / 2, 1102, 30, { color: '#ffe250' });
   });
+
+  // 合計
   c.fillStyle = 'rgba(255,255,255,0.07)';
-  rr(c, 80, 960, SW - 160, 150, 24); c.fill();
-  txt(c, '合計スコア', 120, 1002, 30, { align: 'left', color: 'rgba(255,255,255,0.7)' });
-  txt(c, `${sm.beauty}点`, 120, 1064, 70, { align: 'left', color: '#ffe250' });
-  txt(c, sm.bRank, SW - 120, 1060, 44, { align: 'right', color: '#fff' });
-  const stats = [['無傷', sm.clean, '#7dffa6'], ['ギュッ', sm.squeezed, '#ff8a7a'], ['落とした', sm.dropped, '#8fd3ff']];
-  stats.forEach(([lab, v, col], i) => {
-    const w = (SW - 160 - 40) / 3, x = 80 + i * (w + 20);
-    c.fillStyle = 'rgba(255,255,255,0.07)';
-    rr(c, x, 1130, w, 120, 20); c.fill();
-    txt(c, lab, x + w / 2, 1162, 28, { color: 'rgba(255,255,255,0.7)' });
-    txt(c, `${v}匹`, x + w / 2, 1212, 48, { color: col });
-  });
-  txt(c, '#タチウオギュッ', SW / 2, 1295, 32, { color: 'rgba(255,255,255,0.5)' });
+  rr(c, 80, 1140, SW - 160, 140, 24); c.fill();
+  txt(c, '合計スコア', 120, 1176, 26, { align: 'left', color: 'rgba(255,255,255,0.7)' });
+  txt(c, `${sm.beauty}点`, 120, 1236, 64, { align: 'left', color: '#ffe250' });
+  txt(c, sm.bRank, SW - 120, 1184, 40, { align: 'right', color: '#fff' });
+  txt(c, `無傷 ${sm.clean}　ギュッ ${sm.squeezed}　落とした ${sm.dropped}`, SW - 120, 1242, 26, { align: 'right', color: 'rgba(255,255,255,0.75)' });
+  txt(c, '#タチウオギュッ', SW / 2, 1316, 30, { color: 'rgba(255,255,255,0.5)' });
   return cv;
 }
 
@@ -2335,7 +2651,7 @@ function renderOGP(cv) {
   txt(c, '#タチウオギュッ', 870, 566, 30, { color: 'rgba(255,255,255,0.5)' });
 }
 
-window.TachiuoGyutto = { renderOGP, CONFIG, STAGES, _internal: { G, update, startGame, nextStage } };
+window.TachiuoGyutto = { renderOGP, CONFIG, STAGES, _internal: { G, update, startGame, nextStage, renderCharacterLayer, makeDemo, drawHead } };
 
 // ===================================================================
 // 起動
