@@ -93,7 +93,8 @@ const STAGES_ALL = [
   // 左右で「ちょうどいい握力」の範囲がずれているので、同じリズムで押すと片方が滑るか潰れる
   { title: '両手に1匹ずつ', mode: 'dual', fish: [3, 5], weather: 'wind', target: [236, 262], thrash: [1.8, 3.2],
     spec: [{ mass: 0.22, crushLine: 0.42 }, { mass: 0.55, crushLine: 0.88 }],   // 右：練習すれば無傷で撮れる幅（反応0.15秒なら無傷、0.25秒だと潰すか滑る）
-    hint: '左：小さくて潰れやすい ／ 右：重くて滑りやすい' },
+    hint: '左手：小さくて潰れやすい ／ 右手：重くて滑りやすい',
+    hintTp: '画面の左＝右手：重い ／ 画面の右＝左手：小さい' },
 ];
 const STAGES = STAGES_ALL.filter((st) => !st.skip);
 
@@ -330,9 +331,14 @@ let viewMode = (() => {
 const FPV = { z: 1.6, wx: CX, wy: 245, sx: CX, sy: 250 };
 function fpActive() { return viewMode === 'fp' && (G.state === 'shot' || G.state === 'shutter'); }
 function viewZ() { return fpActive() ? FPV.z : 1; }
+// 全身（写真）の視点は持っている人と向かい合うので、左右が反転する（本人の右手は画面の左）
 function toScreen(x, y) {
-  if (!fpActive()) return { x, y };
+  if (!fpActive()) return { x: 2 * CX - x, y };
   return { x: (x - FPV.wx) * FPV.z + FPV.sx, y: (y - FPV.wy) * FPV.z + FPV.sy };
+}
+function applyMirror(c) {
+  c.translate(2 * CX, 0);
+  c.scale(-1, 1);
 }
 function applyFP(c) {
   c.translate(FPV.sx, FPV.sy);
@@ -619,8 +625,10 @@ function toLogical(e) {
 }
 
 function holderIndexFor(x) {
-  if (G.holders.length === 2) return x < W / 2 ? 0 : 1;
-  return 0;
+  if (G.holders.length !== 2) return 0;
+  const left = x < W / 2;
+  // holders[0] は本人の左手。全身視点では画面の右に写る
+  return (viewMode === 'fp' ? left : !left) ? 0 : 1;
 }
 
 function onDown(e) {
@@ -1415,6 +1423,8 @@ function drawCharacter(c, scene) {
   const bx = shaky ? Math.sin(t * 55) * 0.8 : 0;
   const by = Math.sin(t * 2.2) * 1.2;
   const px = CX + bx;
+  c.save();
+  applyMirror(c);   // 向かい合った視点：本人の右手が画面の左
 
   // 影
   c.fillStyle = 'rgba(0,0,0,0.22)';
@@ -1560,6 +1570,7 @@ function drawCharacter(c, scene) {
 
   // 落ちたタチウオ
   for (const h of holders) if (h.dropped) drawFish(c, h);
+  c.restore();
 }
 
 // ---- 一人称の視点：自分の手とタチウオ、向こうで撮ってくれる友だち
@@ -2065,7 +2076,7 @@ function drawGripMeter(c, h, mode) {
   if (h.dropped) return;
   const f0 = fistPositions(h)[0];
   const f = toScreen(f0.x, f0.y);
-  const side = mode === 'dual' && h.hand.x < CX ? -1 : 1;
+  const side = mode !== 'both' && f.x < CX ? -1 : 1;   // 手の外側に出す
   const x = f.x + side * 28 * viewZ() - 4, y = f.y - 22, hh = 44, w = 8;
   c.fillStyle = 'rgba(0,0,0,0.45)';
   rr(c, x - 2, y - 2, w + 4, hh + 4, 4); c.fill();
@@ -2132,7 +2143,7 @@ function drawIntroPanel(c) {
 
 function drawGuides(c) {
   c.save();
-  if (fpActive()) applyFP(c);
+  if (fpActive()) applyFP(c); else applyMirror(c);
   for (const h of G.holders) drawGuide(c, h);
   c.restore();
   // ラベル
@@ -2144,7 +2155,7 @@ function drawGuides(c) {
     if (h.aligned) { label = 'ピッタリ！'; col = '#7dffa6'; }
     else if (off > 0) { label = '▲ もうちょい上'; col = '#ffe250'; }
     else { label = '▼ もうちょい下'; col = '#ffe250'; }
-    const lx = G.holders.length === 2 ? p.x + (i === 0 ? -6 : 6) : p.x;
+    const lx = G.holders.length === 2 ? p.x + (p.x < CX ? -6 : 6) : p.x;
     txt(c, label, clamp(lx, 50, W - 50), p.y - 14, 12, { color: col, stroke: 'rgba(0,0,0,0.6)', sw: 3 });
   });
 }
@@ -2193,7 +2204,7 @@ function drawShotUI(c) {
   if (G.phase !== 'countdown') {
     c.fillStyle = 'rgba(0,0,0,0.5)';
     rr(c, 14, H - 72, W - 28, 28, 8); c.fill();
-    txt(c, st.hint, CX, H - 58, 12, { weight: 700 });
+    txt(c, (viewMode === 'tp' && st.hintTp) || st.hint, CX, H - 58, 12, { weight: 700 });
   }
   if (st.mode === 'dual') {
     c.strokeStyle = 'rgba(255,255,255,0.18)';
