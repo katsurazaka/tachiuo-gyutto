@@ -47,6 +47,7 @@ npx serve .          # → http://localhost:3000
 - 公開URL：https://katsurazaka.github.io/tachiuo-gyutto/
 - リポジトリ：https://github.com/katsurazaka/tachiuo-gyutto
 - `main` ブランチに push すると、1〜2分で自動的に公開し直される
+- **更新したら `index.html` の `game.js?v=…` と `style.css?v=…` の日付を変える**。変えないと、スマホやアプリ内ブラウザが古いファイルを使い続けることがある（GitHub Pages は最大10分キャッシュさせる）
 - `ref/`（参考画像）は `.gitignore` で除外していて、公開されない
 - OGP の `og:url` / `og:image` / `twitter:image` は公開URLの絶対URLにしてある。`ogp.png` を作り直したら push するだけでよい（X のカードはキャッシュされるので、反映に時間がかかることがある）
 
